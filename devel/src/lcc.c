@@ -59,6 +59,8 @@ static double libpgt_g_hrtimer_startvalue = 0;
 /* katric: state of the library calls (lcc_api.h) */
 static uint64_t lcc_cache_size = 8589934592ULL;
 static uint64_t lcc_local_triangles = 0;
+static int lcc_trim_memory = 0;       /* katric: lcc_options.trim_memory */
+static LOCINT lcc_max_degree = 0;     /* katric: global maximum degree, with trim_memory */
 static LOCINT *lcc_col = NULL;
 static LOCINT *lcc_row = NULL;
 static LOCINT *lcc_degree = NULL;
@@ -88,7 +90,8 @@ static int heuristic = 0;
 
 static int myrow;
 static int mycol;
-static int pmesh[MAX_PROC_I][MAX_PROC_J];
+/* katric: pmesh[MAX_PROC_I][MAX_PROC_J] removed: filled in setup, never read, and its size was the only reason for
+ * the limit of 1024 ranks */
 static MPI_Comm MPI_COMM_CLUSTER;
 
 static short debug = 0;
@@ -1031,7 +1034,7 @@ static void lcc_func_bin_simd(LOCINT *col, LOCINT *row, float *output) {
   int dest_get;
   LOCINT jj = 0;
   LOCINT vv = 0;
-  LOCINT counter = 0;
+  uint64_t counter = 0; /* katric: triangles at one vertex, was LOCINT (32-bit: a hub can have more) */
   LOCINT gvid = 0;
   LOCINT r_off[2] = {0, 0};
   LOCINT row_offset, off_start = 0;
@@ -1039,10 +1042,10 @@ static void lcc_func_bin_simd(LOCINT *col, LOCINT *row, float *output) {
   float lcc = 0;
   // Variable for SIMD
   LOCINT c = 0;
-  static LOCINT local_counter = 0;
+  static uint64_t local_counter = 0; /* katric: was LOCINT, see counter */
   static LOCINT j = 0;
   static int tid;
-  LOCINT reduction[nthreads];
+  uint64_t reduction[nthreads]; /* katric: was LOCINT, see counter */
 
   LOCINT len_keys, len_tree;
   LOCINT *tree, *keys;
@@ -1052,8 +1055,10 @@ static void lcc_func_bin_simd(LOCINT *col, LOCINT *row, float *output) {
 
   LOCINT col_miss = 0;
   LOCINT row_miss = 0;
-  LOCINT *adj_v_remote_prim = (LOCINT *)Malloc(row_pp * sizeof(LOCINT));
-  LOCINT *adj_v_remote_sec = (LOCINT *)Malloc(row_pp * sizeof(LOCINT));
+  /* katric: with trim_memory, the maximum degree (at least 1 entry: Malloc exits on a null pointer) */
+  uint64_t remote_buffer_size = lcc_trim_memory ? MAX(1, lcc_max_degree) : row_pp;
+  LOCINT *adj_v_remote_prim = (LOCINT *)Malloc(remote_buffer_size * sizeof(LOCINT));
+  LOCINT *adj_v_remote_sec = (LOCINT *)Malloc(remote_buffer_size * sizeof(LOCINT));
   LOCINT *adj_v;
   LOCINT *adj_local;
 
@@ -1082,6 +1087,10 @@ static void lcc_func_bin_simd(LOCINT *col, LOCINT *row, float *output) {
 #ifdef HAVE_CLAMPI
   // configure clampi cache size
   uint64_t cache_size = lcc_cache_size; // katric: was 8589934592 (8 GiB), now lcc_options.clampi_cache_size
+  /* katric: NO EFFECT, as published. set_clampi_params() sets CL_MEM_SIZE / CL_HT_ENTRIES, but CLaMPI reads them
+   * only in cl_init(), which ran before (main() called it at startup, lcc_setup() does too). The caches get CLaMPI's
+   * defaults (128 MiB, 2000 entries, then its adaptive scheme), or what the environment held at startup. So no
+   * O(N) cache memory either, and index_size > cache_size (row_mem_size wraps around) does no harm. */
   uint64_t index_size = N * 8 * 0.4;
   uint64_t row_mem_size = cache_size - index_size;
   uint64_t non_local_size = (nglobal_ed - ned) * 8;
@@ -1523,12 +1532,12 @@ static void lcc_func(LOCINT *col, LOCINT *row, float *output) {
  */
 void lcc_setup(uint64_t n, const lcc_options *options) {
   static int clampi_initialized = 0;
-  int64_t i, j;
 
   MPI_Comm_rank(MPI_COMM_WORLD, &gmyid);
   MPI_Comm_size(MPI_COMM_WORLD, &gntask);
   lcc_cache_size = options->clampi_cache_size;
   heuristic = options->degree_reduction ? 1 : 0;
+  lcc_trim_memory = options->trim_memory ? 1 : 0;
   undirected = 1;
 
   /* 1D as in the paper (-p 1xp): one mesh row, a block of N/p consecutive vertices (columns) per rank. LCC requires
@@ -1538,8 +1547,6 @@ void lcc_setup(uint64_t n, const lcc_options *options) {
   N = ((n + C - 1) / C) * C;
   if (N == 0)
     N = C;
-  if (0 >= R || MAX_PROC_I < R || 0 >= C || MAX_PROC_J < C)
-    prexit("R and C must be in range [1,%d] and [1,%d], respectively.\n", MAX_PROC_I, MAX_PROC_J);
   if (N > UINT32_MAX)
     prexit("LCC uses 32-bit vertex ids: N = %" PRIu64 " is too large.\n", N);
   ntask = R * C;
@@ -1553,11 +1560,6 @@ void lcc_setup(uint64_t n, const lcc_options *options) {
   row_bl = N / (R * C); /* adjacency matrix rows per block:    N/(RC) */
   col_bl = N / C;       /* adjacency matrix columns per block: N/C */
   row_pp = N / R;       /* adjacency matrix rows per proc:     N/(RC)*C = N/R */
-
-  memset(pmesh, -1, sizeof(pmesh));
-  for (i = 0; i < R; i++)
-    for (j = 0; j < C; j++)
-      pmesh[i][j] = i * C + j;
 
   /* main() split these after building the CSC; they do not depend on it */
   MPI_Comm_split(MPI_COMM_CLUSTER, myrow, mycol, &Row_comm);
@@ -1617,7 +1619,9 @@ void lcc_preprocess(uint64_t *edge, uint64_t nedges) {
     prexit("Error in 2D decomposition.\n");
 
   /* Normalize graph: remove loops and duplicate edges; also calculates degrees */
-  deg = (LOCINT *)Malloc(row_pp * sizeof(*deg));
+  /* katric: deg is never read (and norm_graph only ever increments the entry of the first edge's head) */
+  if (!lcc_trim_memory)
+    deg = (LOCINT *)Malloc(row_pp * sizeof(*deg));
   l = norm_graph(edge, ned, deg);
   ned = l;
 
@@ -1637,11 +1641,24 @@ void lcc_preprocess(uint64_t *edge, uint64_t nedges) {
   freeMem(rem_edge);
 
   lcc_degree = (LOCINT *)Malloc(col_bl * sizeof(*lcc_degree));
-  reach = (LOCINT *)Malloc(row_pp * sizeof(*reach));
+  /* katric: reach is never read; with trim_memory it is left out, with its allreduce */
+  if (!lcc_trim_memory)
+    reach = (LOCINT *)Malloc(row_pp * sizeof(*reach));
   lcc_dist = (float *)Malloc(col_bl * sizeof(float)); /* Local Cluster Coef... Store in scan mode */
   if (heuristic == 1) {
     MPI_Allreduce(MPI_IN_PLACE, &rem_ed, 1, LOCINT_MPI, MPI_SUM, MPI_COMM_CLUSTER);
-    MPI_Allreduce(MPI_IN_PLACE, reach, row_pp, MPI_INT, MPI_SUM, Row_comm);
+    if (!lcc_trim_memory)
+      MPI_Allreduce(MPI_IN_PLACE, reach, row_pp, MPI_INT, MPI_SUM, Row_comm);
+  }
+
+  /* katric: the kernel gets whole neighbourhoods of remote vertices, so its receive buffers need the global maximum
+   * degree, not N entries */
+  if (lcc_trim_memory) {
+    LOCINT v;
+    lcc_max_degree = 0;
+    for (v = 0; v < col_bl; v++)
+      lcc_max_degree = MAX(lcc_max_degree, lcc_col[v + 1] - lcc_col[v]);
+    MPI_Allreduce(MPI_IN_PLACE, &lcc_max_degree, 1, LOCINT_MPI, MPI_MAX, MPI_COMM_CLUSTER);
   }
 }
 

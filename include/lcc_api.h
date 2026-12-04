@@ -13,14 +13,21 @@ extern "C" {
 #endif
 
 typedef struct lcc_options {
-  /* Bytes per rank for CLaMPI's caches (index + adjacency); LCC hard-coded 8 GiB (8589934592). */
+  /* Bytes per rank for CLaMPI's caches (index + adjacency); LCC hard-coded 8 GiB (8589934592). NO EFFECT, as
+   * published: LCC sets CLaMPI's sizes after cl_init() has read them (see lcc_func_bin_simd()). CLaMPI's own sizes
+   * come from CL_MEM_SIZE / CL_HT_ENTRIES in the environment at startup (default 128 MiB, 2000 entries, adaptive). */
   uint64_t clampi_cache_size;
   /* LCC's -H 1: remove degree-1 vertices before partitioning (off in LCC by default). */
   int degree_reduction;
+  /* katric switch, 0 = as published. Nonzero: leave out LCC's O(N) arrays that hold nothing it reads (the degree
+   * array of the preprocessing; `reach` and, with degree_reduction, its allreduce over N entries), and size the
+   * kernel's two receive buffers to the maximum degree instead of N. Same count; less memory and memset time. */
+  int trim_memory;
 } lcc_options;
 
 /* n: global number of vertices (ids 0..n-1), below 2^32 (LCC's local and remote ids are 32-bit). LCC runs on a
- * 1 x p process mesh (a block of consecutive vertex ids per rank), with n rounded up to a multiple of p. */
+ * 1 x p process mesh (a block of consecutive vertex ids per rank), with n rounded up to a multiple of p. Any p
+ * (the published code stopped at 1024 ranks, see lcc_setup()). */
 void lcc_setup(uint64_t n, const lcc_options *options);
 
 /* Takes ownership of `edges` (malloc'ed, 2 * nedges entries, pairs (u, v) with both directions of every undirected
