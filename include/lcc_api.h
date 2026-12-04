@@ -14,8 +14,9 @@ extern "C" {
 
 typedef struct lcc_options {
   /* Bytes per rank for CLaMPI's caches (index + adjacency); LCC hard-coded 8 GiB (8589934592). NO EFFECT, as
-   * published: LCC sets CLaMPI's sizes after cl_init() has read them (see lcc_func_bin_simd()). CLaMPI's own sizes
-   * come from CL_MEM_SIZE / CL_HT_ENTRIES in the environment at startup (default 128 MiB, 2000 entries, adaptive). */
+   * published, unless apply_cache_sizes: LCC sets CLaMPI's sizes after cl_init() has read them (see
+   * lcc_func_bin_simd()). CLaMPI's own sizes come from CL_MEM_SIZE / CL_HT_ENTRIES in the environment at startup
+   * (default 128 MiB, 2000 entries, adaptive). */
   uint64_t clampi_cache_size;
   /* LCC's -H 1: remove degree-1 vertices before partitioning (off in LCC by default). */
   int degree_reduction;
@@ -23,6 +24,10 @@ typedef struct lcc_options {
    * array of the preprocessing; `reach` and, with degree_reduction, its allreduce over N entries), and size the
    * kernel's two receive buffers to the maximum degree instead of N. Same count; less memory and memset time. */
   int trim_memory;
+  /* katric switch, 0 = as published (LCC's cache sizes have no effect). Nonzero: the sizes LCC computes from
+   * clampi_cache_size take effect (offsets cache 3.2 N bytes with 1.6 N hash-table entries, adjacency cache the rest
+   * of clampi_cache_size). O(N) memory per rank. */
+  int apply_cache_sizes;
 } lcc_options;
 
 /* n: global number of vertices (ids 0..n-1), below 2^32 (LCC's local and remote ids are 32-bit). LCC runs on a

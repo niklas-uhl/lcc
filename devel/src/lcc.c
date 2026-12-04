@@ -60,6 +60,7 @@ static double libpgt_g_hrtimer_startvalue = 0;
 static uint64_t lcc_cache_size = 8589934592ULL;
 static uint64_t lcc_local_triangles = 0;
 static int lcc_trim_memory = 0;       /* katric: lcc_options.trim_memory */
+static int lcc_apply_cache_sizes = 0; /* katric: lcc_options.apply_cache_sizes */
 static LOCINT lcc_max_degree = 0;     /* katric: global maximum degree, with trim_memory */
 static LOCINT *lcc_col = NULL;
 static LOCINT *lcc_row = NULL;
@@ -1021,6 +1022,14 @@ static void set_clampi_params(uint64_t ht_size, uint64_t mem_size) {
   setenv("CL_HT_ENTRIES", ht_str, 1);
   free(mem_str);
   free(ht_str);
+#ifdef HAVE_CLAMPI
+  /* katric: CLaMPI read the variables above in cl_init() already, so as published they had no effect. With
+   * apply_cache_sizes they do. The parameter names are swapped: ht_size is the memory, mem_size the entries. The
+   * entries are capped at 2^31 - 1 (CLaMPI counts 2 * entries in 32 bits; atoi() of the variable could not hold
+   * more either). */
+  if (lcc_apply_cache_sizes)
+    cl_set_sizes(ht_size, (uint32_t)MIN(mem_size, (uint64_t)INT32_MAX));
+#endif
 }
 
 // user-defined eviction score
@@ -1090,8 +1099,13 @@ static void lcc_func_bin_simd(LOCINT *col, LOCINT *row, float *output) {
   /* katric: NO EFFECT, as published. set_clampi_params() sets CL_MEM_SIZE / CL_HT_ENTRIES, but CLaMPI reads them
    * only in cl_init(), which ran before (main() called it at startup, lcc_setup() does too). The caches get CLaMPI's
    * defaults (128 MiB, 2000 entries, then its adaptive scheme), or what the environment held at startup. So no
-   * O(N) cache memory either, and index_size > cache_size (row_mem_size wraps around) does no harm. */
+   * O(N) cache memory either, and index_size > cache_size (row_mem_size wraps around) does no harm.
+   * With apply_cache_sizes the sizes take effect (set_clampi_params()). */
   uint64_t index_size = N * 8 * 0.4;
+  /* katric: with apply_cache_sizes, row_mem_size would wrap around */
+  if (lcc_apply_cache_sizes && index_size >= cache_size)
+    prexit("LCC: the offsets cache needs %" PRIu64 " bytes (3.2 N), more than the cache size of %" PRIu64
+           " bytes (--lcc-cache-size).\n", index_size, cache_size);
   uint64_t row_mem_size = cache_size - index_size;
   uint64_t non_local_size = (nglobal_ed - ned) * 8;
   double mem_factor = MIN(1, row_mem_size / (double) non_local_size);
@@ -1538,6 +1552,7 @@ void lcc_setup(uint64_t n, const lcc_options *options) {
   lcc_cache_size = options->clampi_cache_size;
   heuristic = options->degree_reduction ? 1 : 0;
   lcc_trim_memory = options->trim_memory ? 1 : 0;
+  lcc_apply_cache_sizes = options->apply_cache_sizes ? 1 : 0;
   undirected = 1;
 
   /* 1D as in the paper (-p 1xp): one mesh row, a block of N/p consecutive vertices (columns) per rank. LCC requires
