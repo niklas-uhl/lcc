@@ -12,7 +12,7 @@ if(NOT TARGET clampi::clampi)
   FetchContent_Declare(
     clampi
     GIT_REPOSITORY https://github.com/niklas-uhl/CLaMPI
-    GIT_TAG f4edaa0f0bae1c8efeb45fe920f8636c4bfcbd68 # katric
+    GIT_TAG ff06706518be8b725474dbeba2a6bb86a598101b # katric
     SYSTEM EXCLUDE_FROM_ALL)
   FetchContent_MakeAvailable(clampi)
 endif()
