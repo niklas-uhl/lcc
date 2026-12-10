@@ -1585,6 +1585,8 @@ void lcc_setup(uint64_t n, const lcc_options *options) {
     cl_init();
     clampi_initialized = 1;
   }
+  /* katric: lcc_options.mixed_hash, for the windows lcc_count() creates */
+  cl_set_mixed_hash(options->mixed_hash);
 #endif
 #ifdef HAVE_SIMD
 #pragma omp parallel

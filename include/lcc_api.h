@@ -28,6 +28,12 @@ typedef struct lcc_options {
    * clampi_cache_size take effect (offsets cache 3.2 N bytes with 1.6 N hash-table entries, adjacency cache the rest
    * of clampi_cache_size). O(N) memory per rank. */
   int apply_cache_sizes;
+  /* katric switch, 0 = as published. Nonzero: CLaMPI's caches hash their keys with a mixing function
+   * (cl_set_mixed_hash()). The published hash is linear in (target rank, displacement) with small multipliers: when a
+   * rank's remote vertices sit on few target ranks, each cuckoo table reaches only ~N/p + 51 * (rank range) slots,
+   * inserts fail at a fixed rate and the adaptive scheme grows the table without bound (out of memory). Same gets,
+   * same count. */
+  int mixed_hash;
 } lcc_options;
 
 /* n: global number of vertices (ids 0..n-1), below 2^32 (LCC's local and remote ids are 32-bit). LCC runs on a
